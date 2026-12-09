@@ -13,7 +13,7 @@ export const UPWORK_PROPOSAL_STATUSES: UpworkProposalStatus[] = [
 
 const TRACKER_STATUS: Record<UpworkProposalStatus, ApplicationStatus> = {
   Submitted: "Applied",
-  Responded: "Screen",
+  Responded: "Interview",
   Interview: "Interview",
   Offered: "Offer",
   Hired: "Offer",

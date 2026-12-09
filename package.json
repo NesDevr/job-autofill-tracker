@@ -1,6 +1,6 @@
 {
   "name": "job-autofill-tracker",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,7 +12,11 @@
     "zip": "wxt zip",
     "compile": "tsc --noEmit",
     "test:backup": "node scripts/test-backup.mjs",
-    "postinstall": "wxt prepare"
+    "test:page-context": "node scripts/test-page-context.mjs",
+    "test:content-controls": "node scripts/test-content-controls.mjs",
+    "test:buffered-save": "node scripts/test-buffered-save.mjs",
+    "postinstall": "wxt prepare",
+    "test:tracker": "node scripts/test-tracker.mjs"
   },
   "dependencies": {
     "dexie": "4.4.4",
@@ -41,7 +45,7 @@
     "brace-expansion": "1.1.21",
     "browserslist": "4.28.7",
     "nanoid": "3.3.18",
-    "node-forge": "1.4.1",
+    "node-forge": "1.4.4",
     "postcss": "8.5.23",
     "shell-quote": "1.11.0",
     "source-map-js": "1.2.2",

@@ -1,3 +1,7 @@
+import { addApplication, updateApplication, deleteApplication, DuplicatePostingError } from "../../lib/applications";
+import { ActivityTimeline, AgentConnectionPanel } from "../../components/AgentPanels";
+import { useApplicationDraft } from "../../components/useApplicationDraft";
+import { CvVersionSelect } from "../../components/CvVersionSelect";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BriefcaseBusiness, Building2, CalendarClock, Check, ChevronDown, ChevronRight, Copy, Download, FileText, KeyRound, ListFilter, MapPin, Plus, Save, Search, Sparkles, Trash2, Upload, UserRound, Wand2, X } from "lucide-react";
@@ -27,6 +31,7 @@ function createManualDraft(type: "job" | "outreach" = "job") {
     jobUrl: "",
     source: type === "outreach" ? "Local outreach" : "Manual",
     status: "Applied" as ApplicationStatus,
+    resumeVersion: "",
     outreachStatus: "Lead" as OutreachStatus,
     contactName: "",
     contactMethod: "" as NonNullable<Application["outreach"]>["contactMethod"],
@@ -54,6 +59,7 @@ function App() {
   const skipNextProfileSave = useRef(true);
   const profileSaveTimer = useRef<number | undefined>(undefined);
   const profileSaveInFlight = useRef<Promise<void> | undefined>(undefined);
+  const savedProfile = useRef<Profile>(EMPTY_PROFILE);
   const settingsSaveInFlight = useRef<Promise<void> | undefined>(undefined);
   const restoringBackup = useRef(false);
 
@@ -87,7 +93,7 @@ function App() {
     window.clearTimeout(profileSaveTimer.current);
     setProfileSaveStatus("Saving...");
     profileSaveTimer.current = window.setTimeout(() => {
-      const pending = saveProfile(profile);
+      const pending = persistProfile(profile);
       profileSaveInFlight.current = pending;
       void pending
         .then(() => setProfileSaveStatus(`Saved ${new Date().toLocaleTimeString()}`))
@@ -102,6 +108,11 @@ function App() {
     await consumeDashboardLaunch();
   }
 
+  async function persistProfile(next: Profile) {
+    await saveProfile(next, savedProfile.current);
+    savedProfile.current = structuredClone(next);
+  }
+
   async function consumeDashboardLaunch() {
     const launch = await getDashboardLaunch();
     if (!launch) return;
@@ -113,7 +124,9 @@ function App() {
   async function refresh() {
     const nextSettings = await getSettings();
     skipNextProfileSave.current = true;
-    setProfile(await getProfile());
+    const nextProfile = await getProfile();
+    savedProfile.current = structuredClone(nextProfile);
+    setProfile(nextProfile);
     setSettings(nextSettings);
     applyTheme(nextSettings.theme);
     if (nextSettings.demoMode) {
@@ -164,7 +177,7 @@ function App() {
     try {
       // Finish pending edits before taking the rollback snapshot.
       await Promise.allSettled([profileSaveInFlight.current, settingsSaveInFlight.current]);
-      if (!settings?.demoMode) await saveProfile(profile);
+      if (!settings?.demoMode) await persistProfile(profile);
       await restoreBackup(backup);
       // The restore succeeded even if a refresh signal cannot be written.
       await bumpApplicationsRev().catch(() => undefined);
@@ -198,7 +211,7 @@ function App() {
         }
       };
       setProfile(profileWithResume);
-      await saveProfile(profileWithResume);
+      await persistProfile(profileWithResume);
       setProfileSaveStatus(`Saved ${new Date().toLocaleTimeString()}`);
       setImportStatus("Profile imported and saved for autofill.");
     } catch (error) {
@@ -552,12 +565,15 @@ function TrackerPanel({
   const [query, setQuery] = useState("");
   const [manualOpen, setManualOpen] = useState(false);
   const [manualDraft, setManualDraft] = useState(() => createManualDraft());
+  const [manualStatus, setManualStatus] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [upworkOpen, setUpworkOpen] = useState(false);
   const [pipeline, setPipeline] = useState<OpportunityType>("jobs");
   const [visibleOutreachStatuses, setVisibleOutreachStatuses] = useState<OutreachStatus[]>(OUTREACH_STATUSES);
   const [postingText, setPostingText] = useState("");
   const [parseStatus, setParseStatus] = useState("");
+  const [pasteBusy, setPasteBusy] = useState(false);
+  const [pendingDuplicate, setPendingDuplicate] = useState<Application>();
   const [draggedId, setDraggedId] = useState<number | null>(null);
   const activePipeline = freelanceOptions ? pipeline : "jobs";
   const pipelineApplications = applications.filter((app) => opportunityType(app) === activePipeline);
@@ -617,8 +633,7 @@ function TrackerPanel({
     if (demoMode) {
       setApplications((current) => current.map((app) => app.id === id ? { ...app, ...patch } : app));
     } else {
-      await db.applications.update(id, patch);
-      await bumpApplicationsRev();
+      await updateApplication(id, patch);
       await refresh();
     }
     setDraggedId(null);
@@ -626,11 +641,11 @@ function TrackerPanel({
 
   async function addManual() {
     if (!freelanceOptions && (manualDraft.type === "outreach" || manualDraft.source.trim().toLowerCase() === "upwork")) {
-      setParseStatus("Enable freelance options in Settings to add this opportunity.");
+      setManualStatus("Enable freelance options in Settings to add this opportunity.");
       return;
     }
     if (!manualDraft.company.trim() || !manualDraft.role.trim()) {
-      setParseStatus(manualDraft.type === "outreach" ? "Business and service are required." : "Company and role are required.");
+      setManualStatus(manualDraft.type === "outreach" ? "Business and service are required." : "Company and role are required.");
       return;
     }
 
@@ -640,12 +655,14 @@ function TrackerPanel({
       role: manualDraft.role.trim(),
       jobUrl: manualDraft.jobUrl.trim(),
       source: manualDraft.type === "outreach" ? "Local outreach" : manualDraft.source.trim(),
+      ...(manualDraft.resumeVersion ? { resumeVersion: manualDraft.resumeVersion } : {}),
       dateApplied: new Date().toISOString(),
       status: manualDraft.type === "outreach" ? "Saved" : manualDraft.status,
       location: "",
       workMode: "",
       compensation: manualDraft.type === "outreach" ? undefined : compensationFromDraft(manualDraft),
       jobDescription: "",
+      interviewRound: 0,
       answersUsed: [],
       notes: manualDraft.type === "outreach" ? manualDraft.notes.trim() : "",
       nextActionDate: manualDraft.type === "outreach" ? manualDraft.nextActionDate || undefined : undefined,
@@ -668,23 +685,23 @@ function TrackerPanel({
     };
     if (demoMode) setApplications((current) => [application, ...current]);
     else {
-      await db.applications.add(application);
-      await bumpApplicationsRev();
+      await addApplication(application);
     }
     setPipeline(manualDraft.type === "outreach" ? "outreach" : manualDraft.source.trim().toLowerCase() === "upwork" ? "upwork" : "jobs");
     setManualDraft(createManualDraft(manualDraft.type));
     setManualOpen(false);
-    setParseStatus("");
+    setManualStatus("");
     if (!demoMode) await refresh();
   }
 
   function exportCsv() {
-    const rows = [["opportunityType", "company", "roleOrService", "status", "source", "dateAppliedOrAdded", "nextActionDate", "location", "workMode", "compensation", "compensationCurrency", "compensationMin", "compensationMax", "compensationPeriod", "jobUrlOrWebsite", "jobDescription", "notes", "contactName", "contactMethod", "contactDetails", "firstContactedAt", "upworkStatus", "upworkContractType", "upworkProposedAmount", "upworkCurrency", "upworkBaseConnects", "upworkBoostBid", "upworkBoostCharged", "upworkRespondedAt", "upworkInterviewedAt", "upworkOfferedAt", "upworkHiredAt"]];
+    const rows = [["opportunityType", "company", "roleOrService", "status", "interviewRound", "source", "dateAppliedOrAdded", "nextActionDate", "location", "workMode", "compensation", "compensationCurrency", "compensationMin", "compensationMax", "compensationPeriod", "jobUrlOrWebsite", "jobDescription", "notes", "contactName", "contactMethod", "contactDetails", "firstContactedAt", "upworkStatus", "upworkContractType", "upworkProposedAmount", "upworkCurrency", "upworkBaseConnects", "upworkBoostBid", "upworkBoostCharged", "upworkRespondedAt", "upworkInterviewedAt", "upworkOfferedAt", "upworkHiredAt"]];
     for (const app of applications.filter((item) => freelanceOptions || opportunityType(item) === "jobs")) rows.push([
       opportunityType(app),
       app.company,
       app.role,
       app.outreach?.status ?? app.status,
+      String(app.interviewRound ?? 0),
       app.source,
       app.dateApplied,
       app.nextActionDate ?? "",
@@ -719,39 +736,45 @@ function TrackerPanel({
     chrome.downloads?.download?.({ url, filename: "opportunity-tracker.csv", saveAs: true });
   }
 
-  async function parsePosting() {
-    setParseStatus("Reading posting...");
+  async function parsePosting(confirmedDraft?: Application) {
+    setPasteBusy(true);
+    setParseStatus(confirmedDraft ? "Adding posting..." : "Reading posting...");
+    let application = confirmedDraft;
     try {
-      const settings = await getSettings();
-      const draft = await draftApplicationFromJobPosting(postingText, settings);
-      if (draft.upwork && !freelanceOptions) throw new Error("Enable freelance options in Settings to add Upwork proposals.");
-      const application: Application = {
-        id: demoMode ? Math.max(0, ...applications.map((app) => app.id ?? 0)) + 1 : undefined,
-        company: draft.company,
-        role: draft.role,
-        jobUrl: draft.jobUrl,
-        source: draft.source || "Pasted",
-        dateApplied: new Date().toISOString(),
-        status: "Applied",
-        location: draft.location,
-        workMode: draft.workMode,
-        compensation: draft.compensation,
-        jobDescription: draft.jobDescription,
-        upwork: draft.upwork,
-        answersUsed: [],
-        notes: ""
-      };
-      if (demoMode) setApplications((current) => [application, ...current]);
+      if (!application) {
+        const settings = await getSettings();
+        const draft = await draftApplicationFromJobPosting(postingText, settings);
+        if (draft.upwork && !freelanceOptions) throw new Error("Enable freelance options in Settings to add Upwork proposals.");
+        application = {
+          ...draft,
+          id: demoMode ? Math.max(0, ...applications.map((app) => app.id ?? 0)) + 1 : undefined,
+          source: draft.source || "Pasted",
+          dateApplied: new Date().toISOString(),
+          status: "Applied",
+          interviewRound: 0,
+          answersUsed: [],
+          notes: ""
+        };
+      }
+      const entry = application;
+      if (demoMode) setApplications((current) => [entry, ...current]);
       else {
-        await db.applications.add(application);
-        await bumpApplicationsRev();
+        await addApplication(entry, { allowDuplicatePosting: confirmedDraft !== undefined });
       }
       setPostingText("");
+      setPendingDuplicate(undefined);
       setPasteOpen(false);
       setParseStatus("");
       if (!demoMode) await refresh();
     } catch (error) {
-      setParseStatus(error instanceof Error ? error.message : String(error));
+      if (error instanceof DuplicatePostingError && application) {
+        setPendingDuplicate(application);
+        setParseStatus(`This URL matches ${error.existing.role} at ${error.existing.company}.`);
+      } else {
+        setParseStatus(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setPasteBusy(false);
     }
   }
 
@@ -779,6 +802,7 @@ function TrackerPanel({
             setManualOpen(!manualOpen);
             if (!manualOpen) {
               setPasteOpen(false);
+              setManualStatus("");
               setManualDraft(pipeline === "outreach" ? createManualDraft("outreach") : { ...createManualDraft(), source: pipeline === "upwork" ? "Upwork" : "Manual" });
             }
           }}
@@ -868,7 +892,7 @@ function TrackerPanel({
             </label>
           )}
           <div className="pasteActions">
-            {parseStatus && <span>{parseStatus}</span>}
+            {manualStatus && <span>{manualStatus}</span>}
             {manualDraft.type === "job" && <select value={manualDraft.compensationCurrency} onChange={(event) => setManualDraft({ ...manualDraft, compensationCurrency: event.target.value as CompensationCurrency })}>
               <option value="">Currency</option>
               <option value="MXN">MXN</option>
@@ -882,6 +906,10 @@ function TrackerPanel({
               <option value="hour">Hour</option>
               <option value="one-time">One-time</option>
             </select>}
+            {manualDraft.type === "job" && <label>
+              <span>CV version</span>
+              <CvVersionSelect defaultLatest value={manualDraft.resumeVersion} onChange={(resumeVersion) => setManualDraft({ ...manualDraft, resumeVersion })} />
+            </label>}
             {manualDraft.type === "job" ? <select value={manualDraft.status} onChange={(event) => setManualDraft({ ...manualDraft, status: event.target.value as ApplicationStatus })}>
               {statuses.map((status) => <option key={status}>{status}</option>)}
             </select> : <select value={manualDraft.outreachStatus} onChange={(event) => setManualDraft({ ...manualDraft, outreachStatus: event.target.value as OutreachStatus })}>
@@ -895,11 +923,17 @@ function TrackerPanel({
         <section className="pasteJobPanel">
           <label>
             <span>{freelanceOptions ? "Paste job posting or Upwork proposal" : "Paste job posting"} — AI uses only this text</span>
-            <textarea rows={8} value={postingText} onChange={(event) => setPostingText(event.target.value)} />
+            <textarea rows={8} value={postingText} disabled={pasteBusy} onChange={(event) => {
+              setPostingText(event.target.value);
+              setPendingDuplicate(undefined);
+              setParseStatus("");
+            }} />
           </label>
           <div className="pasteActions">
-            {parseStatus && <span>{parseStatus}</span>}
-            <button onClick={() => void parsePosting()}>Create with AI</button>
+            <span role="status">{parseStatus}</span>
+            <button disabled={pasteBusy} onClick={() => void parsePosting(pendingDuplicate)}>
+              {pendingDuplicate ? "Add anyway" : "Create with AI"}
+            </button>
           </div>
         </section>
       )}
@@ -951,13 +985,16 @@ function TrackerPanel({
                 {columnApplications.map((app) => (
                   <ApplicationRow
                     app={app}
-                    onUpdate={(patch) => {
+                    onUpdate={async (patch, editSessionId) => {
                       if (demoMode) setApplications((current) => current.map((item) => item.id === app.id ? { ...item, ...patch } : item));
-                      else void db.applications.update(app.id!, patch).then(bumpApplicationsRev).then(refresh);
+                      else {
+                        const result = await updateApplication(app.id!, patch, editSessionId);
+                        setApplications((current) => current.map((item) => item.id === app.id && (item.revision ?? 0) <= (result.application.revision ?? 0) ? result.application : item));
+                      }
                     }}
                     onDelete={() => {
                       if (demoMode) setApplications((current) => current.filter((item) => item.id !== app.id));
-                      else void db.applications.delete(app.id!).then(bumpApplicationsRev).then(refresh);
+                      else void deleteApplication(app.id!).then(refresh);
                     }}
                     variant="card"
                     key={app.id}
@@ -979,7 +1016,7 @@ function TrackerPanel({
 }
 
 function ApplicationRow({
-  app,
+  app: savedApp,
   onUpdate,
   onDelete,
   variant = "list",
@@ -989,7 +1026,7 @@ function ApplicationRow({
   onDragEnd
 }: {
   app: Application;
-  onUpdate: (patch: Partial<Application>) => void;
+  onUpdate: (patch: Partial<Application>, editSessionId?: string) => Promise<void>;
   onDelete: () => void;
   variant?: "list" | "card";
   focused?: boolean;
@@ -1000,6 +1037,7 @@ function ApplicationRow({
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const rowRef = useRef<HTMLElement>(null);
+  const { draft: app, update, flush, error: saveError } = useApplicationDraft(savedApp, onUpdate);
 
   useEffect(() => {
     if (!focused) return;
@@ -1016,12 +1054,9 @@ function ApplicationRow({
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  async function update(patch: Partial<Application>) {
-    onUpdate(patch);
-  }
-
   async function remove() {
     if (!app.id) return;
+    await flush();
     onDelete();
   }
 
@@ -1033,6 +1068,7 @@ function ApplicationRow({
   return (
     <article
       ref={rowRef}
+      onBlurCapture={() => { void flush().catch(() => {}); }}
       className={`${variant === "card" ? "applicationCard" : "appRow"}${expanded ? " expanded" : ""}`}
       draggable={variant === "card" && !expanded}
       onDragStart={onDragStart}
@@ -1045,6 +1081,7 @@ function ApplicationRow({
         <div>
           <strong>{app.role || (app.outreach ? "Service" : "Role")}</strong>
           <p><Building2 size={12} /> {app.company || (app.outreach ? "Business" : "Company")}</p>
+          {!app.outreach && <small className="cardMeta">Interview round: {app.interviewRound ?? 0}</small>}
           {app.upwork && <small className="upworkBadge">Upwork · {app.upwork.status}</small>}
           {app.outreach && <small className="outreachBadge">Local · {app.outreach.status}</small>}
           {variant === "list" && <small>{app.outreach?.status ?? app.status} | {dateInputValue(app.dateApplied)} | {app.source}</small>}
@@ -1054,6 +1091,22 @@ function ApplicationRow({
           {variant === "card" && !app.location && !app.workMode && !app.outreach?.contactName && <small className="cardMeta"><BriefcaseBusiness size={11} /> {app.source}</small>}
         </div>
         <div className="appSummaryActions">
+          <span className="quickStatusControl">
+            <select
+              aria-label={`Change status for ${app.role || "application"} at ${app.company || "company"}`}
+              title={`Change status: ${app.outreach?.status ?? app.upwork?.status ?? app.status}`}
+              value={app.outreach?.status ?? app.upwork?.status ?? app.status}
+              onPointerDown={(event) => event.stopPropagation()}
+              onChange={(event) => {
+                if (app.outreach) update(changeOutreachStatus(app, event.target.value as OutreachStatus));
+                else if (app.upwork) update(changeUpworkStatus(app, event.target.value as UpworkProposalStatus));
+                else update({ status: event.target.value as ApplicationStatus });
+              }}
+            >
+              {(app.outreach ? OUTREACH_STATUSES : app.upwork ? UPWORK_PROPOSAL_STATUSES : statuses).map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
+            <ChevronDown size={14} aria-hidden="true" />
+          </span>
           <button className="rowIconButton" title={copied ? "Copied" : "Copy all opportunity data"} aria-label={copied ? "Copied" : "Copy all opportunity data"} onClick={() => void copyJob()}>
             {copied ? <Check size={15} /> : <Copy size={15} />}
           </button>
@@ -1063,8 +1116,10 @@ function ApplicationRow({
         </div>
       </div>
 
+      {saveError && <p role="alert">Changes have not been saved: {saveError}</p>}
       {expanded && (
         <div className="appDetails">
+          <ActivityTimeline applicationId={app.id} revision={app.revision} />
           <label>
             <span>{app.outreach ? "Business" : "Company"}</span>
             <input value={app.company} onChange={(event) => void update({ company: event.target.value })} />
@@ -1089,6 +1144,18 @@ function ApplicationRow({
             <span>{app.outreach ? "Date added" : "Applied date"}</span>
             <input type="date" value={dateInputValue(app.dateApplied)} onChange={(event) => void update({ dateApplied: dateToIso(event.target.value) })} />
           </label>
+          {!app.outreach && <label>
+            <span>CV version</span>
+            <CvVersionSelect value={app.resumeVersion} onChange={(resumeVersion) => update({ resumeVersion })} />
+          </label>}
+          {!app.outreach && <label>
+            <span>Interview round</span>
+            <input type="number" min="0" step="1" value={app.interviewRound ?? 0} onChange={(event) => {
+              const value = event.target.valueAsNumber;
+              if (Number.isSafeInteger(value) && value >= 0) void update({ interviewRound: value });
+            }} />
+            <small>Current interview number; 0 means not set.</small>
+          </label>}
           <label>
             <span>Follow-up date</span>
             <input type="date" value={app.nextActionDate?.slice(0, 10) ?? ""} onChange={(event) => void update({ nextActionDate: event.target.value })} />
@@ -1500,6 +1567,15 @@ function BackupPanel({ exportAll, importAll }: { exportAll: () => Promise<void>;
 function SettingsPanel({ settings, save, exportAll, importAll }: { settings: Settings; save: (settings: Settings) => Promise<void>; exportAll: () => Promise<void>; importAll: (backup: FullBackup) => Promise<void> }) {
   return (
     <section className="panel">
+      <AgentConnectionPanel />
+      <div className="field">
+        <span>CV versions: {settings.resumeVersions.join(", ")}</span>
+        <p>New applications default to {settings.resumeVersions.at(-1)}. Register your next CV version here when it is ready. This tracks the version label; it does not upload a file.</p>
+        <button type="button" onClick={() => {
+          const next = Math.max(0, ...settings.resumeVersions.map((version) => Number(/^CV (\d+)$/.exec(version)?.[1]) || 0)) + 1;
+          void save({ ...settings, resumeVersions: [...settings.resumeVersions, `CV ${next}`] });
+        }}>Add next CV version</button>
+      </div>
       <button
         className="demoModeButton"
         type="button"

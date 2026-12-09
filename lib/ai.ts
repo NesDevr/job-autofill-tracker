@@ -398,7 +398,7 @@ export async function importProfileFromCv(
     maxOutputTokens: 3000
   });
 
-  return profileDraftToProfile(JSON.parse(text) as ProfileDraft);
+  return { ...profileDraftToProfile(JSON.parse(text) as ProfileDraft), summary: currentProfile.summary, careerNotes: currentProfile.careerNotes };
 }
 
 export async function enrichProfileFromText(
@@ -427,6 +427,8 @@ export async function enrichProfileFromText(
 
   return {
     ...profileDraftToProfile(JSON.parse(text) as ProfileDraft),
+    summary: currentProfile.summary,
+    careerNotes: currentProfile.careerNotes,
     resumeFile,
     coverLetterFile
   };

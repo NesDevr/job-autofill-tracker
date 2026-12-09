@@ -102,13 +102,48 @@ export type AnswerMemory = {
 export type ApplicationStatus =
   | "Saved"
   | "Applied"
-  | "Screen"
   | "Interview"
   | "Offer"
+  | "Offer Accepted"
+  | "On Hold"
+  | "Withdrawn"
   | "Rejected"
   | "Ghosted";
 
-export const APPLICATION_STATUSES: ApplicationStatus[] = ["Saved", "Applied", "Screen", "Interview", "Offer", "Rejected", "Ghosted"];
+export const APPLICATION_STATUSES: ApplicationStatus[] = ["Saved", "Applied", "Interview", "Offer", "Offer Accepted", "On Hold", "Withdrawn", "Rejected", "Ghosted"];
+
+export function normalizeApplicationStatus(status: string): string {
+  return ["Screen", "Assessment", "Technical Interview", "Final Interview"].includes(status) ? "Interview" : status;
+}
+
+export function normalizeBoardStatuses(statuses: string[]): ApplicationStatus[] {
+  return [...new Set(statuses.map(normalizeApplicationStatus))].filter((status): status is ApplicationStatus => APPLICATION_STATUSES.includes(status as ApplicationStatus));
+}
+
+export type ApplicationActivity = {
+  id?: number;
+  applicationId: number;
+  operationId: string;
+  sourceKey?: string;
+  source: "manual" | "gmail" | "interview" | "browser" | "agent";
+  sourceId?: string;
+  editSessionId?: string;
+  sourceUrl?: string;
+  occurredAt: string;
+  recordedAt: string;
+  summary: string;
+  changes: string[];
+};
+
+export type WorkflowState = { key: string; value: string };
+export type ApplicationAttempt = {
+  id?: number;
+  applicationId: number;
+  operationId: string;
+  state: "started" | "incomplete" | "uncertain" | "submitted";
+  updatedAt: string;
+  confirmation?: string;
+};
 
 export type OutreachStatus =
   | "Lead"
@@ -177,12 +212,17 @@ export type SavedSearch = {
 
 export type Application = {
   id?: number;
+  revision?: number;
+  lastEventAt?: string;
+  submittedAt?: string;
+  fieldUpdatedAt?: Record<string, string>;
   company: string;
   role: string;
   jobUrl: string;
   source: string;
   dateApplied: string;
   status: ApplicationStatus;
+  interviewRound: number;
   location?: string;
   workMode?: "Remote" | "Hybrid" | "On-site" | "";
   compensation?: Compensation;
@@ -239,6 +279,8 @@ export type Profile = {
   experience: Experience[];
   personalProjects: PersonalProject[];
   additionalKnowledge: string;
+  summary?: string;
+  careerNotes?: string;
   skills: Record<string, SkillFact>;
   education: Array<{ degree: string; school: string; year: string }>;
   demographics: {
@@ -276,6 +318,7 @@ export type Profile = {
 };
 
 export type Settings = {
+  resumeVersions: string[];
   demoMode: boolean;
   provider: "openai";
   apiKey: string;
@@ -288,6 +331,7 @@ export type Settings = {
   customSearches: SavedSearch[];
   hiddenPresetSearches: string[];
   ignoredCompanies: string[];
+  ignoredTitleKeywords: string[];
   visibleBoardStatuses: ApplicationStatus[];
   enabledSites: {
     greenhouse: boolean;
@@ -311,6 +355,7 @@ export type LogApplicationRequest = {
 
 export type AutofillCurrentFormRequest = {
   kind: "AUTOFILL_CURRENT_FORM";
+  expectedUrl?: string;
 };
 
 export type TrackCurrentApplicationRequest = {
@@ -403,6 +448,7 @@ export type PageContext = {
 };
 
 export type ExtensionMessage =
+  | { kind: "SAVE_PROFILE"; profile: Profile; expectedVersion: string }
   | MapFieldsRequest
   | LogApplicationRequest
   | AutofillCurrentFormRequest
@@ -489,6 +535,7 @@ export const EMPTY_PROFILE: Profile = {
 };
 
 export const DEFAULT_SETTINGS: Settings = {
+  resumeVersions: ["CV 1", "CV 2", "CV 3"],
   demoMode: false,
   provider: "openai",
   apiKey: "",
@@ -501,6 +548,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customSearches: [],
   hiddenPresetSearches: [],
   ignoredCompanies: [],
+  ignoredTitleKeywords: [],
   visibleBoardStatuses: ["Applied", "Interview", "Rejected"],
   enabledSites: {
     greenhouse: true,

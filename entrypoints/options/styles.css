@@ -788,6 +788,24 @@ textarea:focus {
 .status-offer { background: #6f8c3a; box-shadow: 0 0 0 3px rgba(111, 140, 58, 0.16); }
 .status-rejected { background: #b9534f; box-shadow: 0 0 0 3px rgba(185, 83, 79, 0.14); }
 .status-ghosted { background: #6b6775; box-shadow: 0 0 0 3px rgba(107, 103, 117, 0.14); }
+.status-assessment { background: #277a91; }
+.status-technical-interview { background: #b86b24; }
+.status-final-interview { background: #a45325; }
+.status-offer-accepted { background: #28835a; }
+.status-on-hold { background: #8b7951; }
+.status-withdrawn { background: #7b7881; }
+.agentTimeline, .agentConnection { grid-column: 1 / -1; padding: 18px; border: 1px solid #9b988540; border-radius: 12px; margin-bottom: 18px; }
+.agentSectionHeading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.agentSectionHeading h3 { margin: 0; }
+.agentSectionHeading > span, .agentMuted, .agentTimeline time { font-size: 12px; opacity: .75; }
+.agentTimeline ol { list-style: none; padding: 0 0 0 12px; border-left: 2px solid #43866e66; }
+.agentTimeline li { position: relative; padding: 10px 0 10px 12px; }
+.agentTimeline li::before { content: ""; position: absolute; left: -17px; top: 17px; width: 8px; height: 8px; border-radius: 50%; background: #43866e; }
+.agentTimeline li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.agentTimeline li a { display: block; margin-top: 5px; }
+.agentConnection code { overflow-wrap: anywhere; }
+.agentConnection > label { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.agentConnection > label input[type="checkbox"] { width: auto; margin: 0; }
 .status-lead { background: #8b948f; box-shadow: 0 0 0 3px rgba(139, 148, 143, 0.14); }
 .status-contacted { background: #c6782c; box-shadow: 0 0 0 3px rgba(198, 120, 44, 0.15); }
 .status-replied { background: #3186a0; box-shadow: 0 0 0 3px rgba(49, 134, 160, 0.14); }
@@ -1002,8 +1020,39 @@ textarea:focus {
 
 .appSummaryActions {
   display: flex;
+  align-items: center;
   gap: 3px;
 }
+
+.quickStatusControl {
+  position: relative;
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+}
+
+.quickStatusControl select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  appearance: none;
+  border: 1px solid #d2c6b6;
+  border-radius: 7px;
+  background: #fffaf2;
+  color: transparent;
+  cursor: pointer;
+  padding: 0;
+  font-size: 12px;
+}
+
+.quickStatusControl svg { position: relative; pointer-events: none; }
+.quickStatusControl option { color: #101820; background: #fffaf2; }
+.quickStatusControl select:focus-visible { outline: 2px solid #43866e; outline-offset: 2px; }
+:root[data-theme="dark"] .quickStatusControl select { border-color: #334155; background: #1e293b; color: transparent; }
+:root[data-theme="dark"] .quickStatusControl option { color: #e2e8f0; background: #1e293b; }
 
 .appSummary strong {
   display: block;

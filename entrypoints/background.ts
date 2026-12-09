@@ -1,14 +1,18 @@
+import { addApplication, updateApplication, deleteApplication } from "../lib/applications";
+import { startAgentConnection } from "../lib/agentConnection";
 import { analyzeJobFit, draftApplicationFromJobPosting, draftSingleAnswer, enrichProfileFromText } from "../lib/ai";
 import { db } from "../lib/db";
 import { createDemoApplications } from "../lib/demo";
 import { applicationsAtCompany, canonicalJobUrl, isFollowUpDue, localTodayISO } from "../lib/jobs";
 import { deterministicValue, memoryValue, rememberAnswer } from "../lib/mapping";
-import { bumpApplicationsRev, getProfile, getSettings, setDashboardLaunch, setDueCount } from "../lib/storage";
+import { getProfile, getSettings, mutateStoredProfile, setDashboardLaunch, setDueCount } from "../lib/storage";
 import type { ExtensionMessage, FieldFill } from "../lib/schema";
+import { sendAutofillToTab, sendMessageToTabWithInjection } from "../lib/tabAutofill";
 import { syncLinkedInProbeProtection } from "../lib/linkedinProbeProtection";
 
 export default defineBackground({
   main() {
+    startAgentConnection();
     const syncProbeProtection = () => {
       void syncLinkedInProbeProtection().catch((error: unknown) => {
         console.error("Could not update LinkedIn extension probe protection", error);
@@ -72,10 +76,13 @@ async function refreshDueBadge(): Promise<void> {
 }
 
 async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  if (message.kind === "SAVE_PROFILE") {
+    await mutateStoredProfile(message.expectedVersion, () => message.profile);
+    return { ok: true };
+  }
   if (message.kind === "LOG_APPLICATION") {
     if ((await getSettings()).demoMode) return { ok: true };
-    await db.applications.add(message.application);
-    await bumpApplicationsRev();
+    await addApplication(message.application);
     return { ok: true };
   }
 
@@ -104,8 +111,7 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
 
   if (message.kind === "UPDATE_APPLICATION") {
     if ((await getSettings()).demoMode) return { ok: true };
-    await db.applications.update(message.id, message.patch);
-    await bumpApplicationsRev();
+    await updateApplication(message.id, message.patch);
     return { ok: true };
   }
 
@@ -116,8 +122,7 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
 
   if (message.kind === "DELETE_APPLICATION") {
     if ((await getSettings()).demoMode) return { ok: true };
-    await db.applications.delete(message.id);
-    await bumpApplicationsRev();
+    await deleteApplication(message.id);
     return { ok: true };
   }
 
@@ -198,32 +203,4 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
   }
 
   throw new Error(`Unexpected message for the background worker: ${message.kind}`);
-}
-
-async function sendAutofillToTab(tabId: number): Promise<unknown> {
-  const request = { kind: "AUTOFILL_CURRENT_FORM" } satisfies ExtensionMessage;
-  const response = await sendMessageToTabWithInjection(tabId, request);
-  if (response === undefined) {
-    return {
-      ok: false,
-      error: "The page did not respond to autofill. Reload the application page and try again."
-    };
-  }
-  return response;
-}
-
-async function sendMessageToTabWithInjection(tabId: number, request: ExtensionMessage): Promise<unknown> {
-  try {
-    return await chrome.tabs.sendMessage(tabId, request);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    if (!detail.includes("Receiving end does not exist")) throw error;
-  }
-
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    files: ["content-scripts/content.js"]
-  });
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  return await chrome.tabs.sendMessage(tabId, request);
 }

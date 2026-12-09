@@ -9,23 +9,44 @@ export function localTodayISO(): string {
   return localDateISO(new Date());
 }
 
-export function canonicalCompanyName(company: string): string {
+function normalizeCompanyName(company: string): string {
   return company
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/&/g, " and ")
     .replace(/[^a-z0-9]+/g, " ")
-    .trim()
+    .trim();
+}
+
+const confidentialCompanyNames = new Set(["confidential", "confidential company", "confidencial", "empresa confidencial"]);
+
+export function isConfidentialCompanyName(company: string): boolean {
+  return confidentialCompanyNames.has(normalizeCompanyName(company));
+}
+
+function stripCompanySuffixes(name: string): string {
+  return name
     .replace(/(?:\s+(?:incorporated|inc|limited|ltd|corporation|corp|company|co|llc|plc|gmbh))+$/g, "")
     .trim();
 }
 
+export function canonicalCompanyName(company: string): string {
+  return stripCompanySuffixes(normalizeCompanyName(company));
+}
+
 export function companyNameMatches(storedCompany: string, displayedCompany: string): boolean {
-  const stored = canonicalCompanyName(storedCompany);
-  const displayed = canonicalCompanyName(displayedCompany);
+  const storedName = normalizeCompanyName(storedCompany);
+  const displayedName = normalizeCompanyName(displayedCompany);
+  if (confidentialCompanyNames.has(storedName) || confidentialCompanyNames.has(displayedName)) return false;
+  const stored = stripCompanySuffixes(storedName);
+  const displayed = stripCompanySuffixes(displayedName);
   if (!stored || !displayed || displayed === "company") return false;
   return stored === displayed || (/(?:\.{3}|…)$/.test(displayedCompany.trim()) && stored.startsWith(displayed));
+}
+
+export function normalizeTitleKeyword(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 export function applicationsAtCompany(applications: Application[], company: string): Application[] {
@@ -38,7 +59,7 @@ export function applicationsAtCompany(applications: Application[], company: stri
 
 export function isFollowUpDue(application: Application, todayISO: string): boolean {
   if (!application.nextActionDate) return false;
-  if (application.status === "Rejected" || application.status === "Ghosted") return false;
+  if (["Rejected", "Ghosted", "Withdrawn", "Offer Accepted"].includes(application.status)) return false;
   if (application.outreach?.status === "Lost") return false;
   return application.nextActionDate.slice(0, 10) <= todayISO;
 }
@@ -56,6 +77,7 @@ export function applicationToClipboardText(application: Application): string {
       `Source: ${application.source}`,
       `${outreach ? "Website" : "Job URL"}: ${application.jobUrl}`,
       `${outreach ? "Date added" : "Date applied"}: ${localDateISO(application.dateApplied)}`,
+      !application.outreach ? `Interview round: ${application.interviewRound ?? 0}` : "",
       application.nextActionDate ? `Next action date: ${application.nextActionDate.slice(0, 10)}` : "",
       application.location ? `Location: ${application.location}` : "",
       application.workMode ? `Work mode: ${application.workMode}` : "",
@@ -110,6 +132,12 @@ export function canonicalJobUrl(url: string): string {
     // query param and a detail URL that carries it in the path, so canonicalize
     // on the id itself: LinkedIn ?currentJobId= vs /jobs/view/<id>, Indeed &vjk=
     // vs /viewjob?jk=, Upwork /jobs/~id vs /nx/find-work/.../details/~id.
+    const host = parsed.hostname.replace(/^www\./, "");
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (host === "talenteca.com" && path === "/anuncio") {
+      const postingId = parsed.searchParams.get("j_id");
+      if (postingId) return `${host}${path}?j_id=${postingId}`;
+    }
     const upworkId = parsed.hostname.endsWith("upwork.com") ? parsed.pathname.match(/~[0-9a-z]+/i)?.[0] : undefined;
     const jobId =
       parsed.searchParams.get("currentJobId") ||
@@ -118,8 +146,8 @@ export function canonicalJobUrl(url: string): string {
       parsed.searchParams.get("vjk") ||
       parsed.searchParams.get("jobKey") ||
       upworkId ||
-      parsed.pathname.replace(/\/+$/, "");
-    return `${parsed.hostname.replace(/^www\./, "")}${jobId}`;
+      path;
+    return `${host}${jobId}`;
   } catch {
     return url;
   }

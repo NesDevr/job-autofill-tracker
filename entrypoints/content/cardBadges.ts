@@ -1,5 +1,6 @@
 import { scoreAffinity } from "../../lib/affinity";
-import { applicationsAtCompany, canonicalCompanyName, companyNameMatches } from "../../lib/jobs";
+import { cardKey, cardTitle, classifyCompany, companyElementForCard, companyText, findJobCards, matchingTitleRule, siteKey, titleElementForCard, titleRules } from "./jobCards";
+export { findJobCards } from "./jobCards";
 import { getSettings } from "../../lib/storage";
 import type { Application, ExtensionMessage, Profile } from "../../lib/schema";
 
@@ -9,18 +10,16 @@ import type { Application, ExtensionMessage, Profile } from "../../lib/schema";
 
 const STYLE_ID = "jt-card-badge-style";
 const SCORED_ATTR = "data-jt-scored";
-
-const CARD_SELECTORS: Record<string, string> = {
-  linkedin: "li[data-occludable-job-id], div[role='button'][componentkey^='job-card-component-ref-']",
-  indeed: "#mosaic-provider-jobcards [data-testid='slider_item']"
-};
-
-const COMPANY_SELECTORS: Record<string, string> = {
-  linkedin: ".artdeco-entity-lockup__subtitle, .job-card-container__primary-description, .job-card-list__company-name, [data-test-job-card-company-name]",
-  indeed: "[data-testid='company-name'], .companyName"
-};
+const FLAGGED_ATTR = "data-jt-flagged-job";
+const HIDE_FLAGGED_ATTR = "data-jt-hide-flagged-jobs";
+const HIDE_FLAGGED_KEY = "hideFlaggedJobs";
+const RULE_BADGES = ".jtCompanyHistoryBadge, .jtIgnoredCompanyBadge, .jtIgnoredTitleBadge";
 
 const BADGE_CSS = `
+[${HIDE_FLAGGED_ATTR}] [${FLAGGED_ATTR}],
+[${HIDE_FLAGGED_ATTR}] :is(li, [role="listitem"]):has(> [${FLAGGED_ATTR}]:only-child) {
+  display: none !important;
+}
 .jtCardBadge {
   position: absolute;
   top: 8px;
@@ -49,7 +48,7 @@ const BADGE_CSS = `
   vertical-align: 1px;
   pointer-events: none;
 }
-.jtIgnoredCompanyBadge {
+.jtIgnoredCompanyBadge, .jtIgnoredTitleBadge {
   display: inline-flex;
   align-items: center;
   margin-left: 6px;
@@ -63,13 +62,16 @@ const BADGE_CSS = `
   vertical-align: 1px;
   pointer-events: none;
 }
+.jtIgnoredTitleBadge {
+  width: fit-content;
+}
 @media (prefers-color-scheme: dark) {
   .jtCompanyHistoryBadge {
     border-color: #9a6a27;
     background: #302414;
     color: #f0bd66;
   }
-  .jtIgnoredCompanyBadge {
+  .jtIgnoredCompanyBadge, .jtIgnoredTitleBadge {
     border-color: #934848;
     background: #321b1b;
     color: #f19a9a;
@@ -77,10 +79,27 @@ const BADGE_CSS = `
 }
 `;
 
-function siteKey(): string | undefined {
-  if (location.hostname.includes("linkedin.com")) return "linkedin";
-  if (location.hostname.includes("indeed.com")) return "indeed";
-  return undefined;
+let hideFlaggedJobs: boolean | undefined;
+const visibilityListeners = new Set<() => void>();
+
+export function getHideFlaggedJobs(): boolean | undefined {
+  return hideFlaggedJobs;
+}
+
+export function subscribeHideFlaggedJobs(listener: () => void): () => void {
+  visibilityListeners.add(listener);
+  return () => { visibilityListeners.delete(listener); };
+}
+
+export async function setHideFlaggedJobs(hide: boolean): Promise<void> {
+  await chrome.storage.local.set({ [HIDE_FLAGGED_KEY]: hide });
+}
+
+function applyHideFlaggedJobs(hide: boolean): void {
+  if (hideFlaggedJobs === hide) return;
+  hideFlaggedJobs = hide;
+  document.documentElement.toggleAttribute(HIDE_FLAGGED_ATTR, hide);
+  visibilityListeners.forEach((listener) => listener());
 }
 
 function badgeTier(score: number): string {
@@ -89,57 +108,54 @@ function badgeTier(score: number): string {
   return "jtCardBadgeLow";
 }
 
-function companyText(element: HTMLElement): string {
-  const copy = element.cloneNode(true) as HTMLElement;
-  copy.querySelectorAll(".jtCompanyHistoryBadge, .jtIgnoredCompanyBadge").forEach((badge) => badge.remove());
-  return (copy.textContent ?? "").trim().split("\n")[0].trim();
-}
-
-function cardKey(card: HTMLElement, company: string): string {
-  const componentKey = card.getAttribute("componentkey") ?? "";
-  const jobId = card.getAttribute("data-occludable-job-id")
-    ?? card.querySelector("[data-jk]")?.getAttribute("data-jk")
-    ?? componentKey.replace("job-card-component-ref-", "");
-  return `${jobId}:${canonicalCompanyName(company)}`;
-}
-
-function companyElementForCard(card: HTMLElement, site: string): HTMLElement | undefined {
-  const knownElement = card.querySelector<HTMLElement>(COMPANY_SELECTORS[site]);
-  if (knownElement) return knownElement;
-  if (site !== "linkedin" || !card.getAttribute("componentkey")?.startsWith("job-card-component-ref-")) return undefined;
-  return Array.from(card.querySelectorAll<HTMLElement>("p")).filter((element) => companyText(element))[1];
-}
-
-export function initCardBadges(profile: Profile | undefined, initialApplications: Application[], initialIgnoredCompanies: string[]): void {
+export function initCardBadges(profile: Profile | undefined, initialApplications: Application[], initialIgnoredCompanies: string[], initialIgnoredTitleKeywords: string[] = []): void {
   const site = siteKey();
   if (!site) return;
   let applications = initialApplications;
   let ignoredCompanies = initialIgnoredCompanies;
+  let ignoredTitles = titleRules(initialIgnoredTitleKeywords);
+  const titleBadges = new WeakMap<HTMLElement, HTMLElement>();
+  let refreshRevision = 0;
 
   const style = document.createElement("style");
   style.id = STYLE_ID;
   style.textContent = BADGE_CSS;
   document.head.appendChild(style);
 
-  let warned = false;
   const scanCards = () => {
-    const cards = document.querySelectorAll<HTMLElement>(CARD_SELECTORS[site]);
-    if (cards.length === 0 && !warned && /\/jobs\/search|\/jobs\?|q=/.test(location.href)) {
-      warned = true;
-      console.warn("JobTracker: no job cards matched on this search page; card selectors may be stale.");
+    // Empty, loading, and no-results searches are normal. The observer picks up cards later.
+    const cards = new Set(findJobCards(site));
+    for (const card of document.querySelectorAll<HTMLElement>(`[${FLAGGED_ATTR}]`)) {
+      if (!cards.has(card)) {
+        card.removeAttribute(FLAGGED_ATTR);
+        card.removeAttribute(SCORED_ATTR);
+      }
     }
     for (const card of cards) {
-      const text = card.innerText.slice(0, 1000);
-      if (!text.trim()) continue;
       const companyElement = companyElementForCard(card, site);
-      if (!companyElement) continue;
-      const company = companyText(companyElement);
-      if (!company) continue;
-      const key = cardKey(card, company);
-      if (card.getAttribute(SCORED_ATTR) === key) continue;
-      card.querySelectorAll(".jtCardBadge, .jtCompanyHistoryBadge, .jtIgnoredCompanyBadge").forEach((badge) => badge.remove());
+      const company = companyElement ? companyText(companyElement) : "";
+      const titleElement = ignoredTitles.length ? titleElementForCard(card, site) : undefined;
+      const title = cardTitle(titleElement);
+      if (!company && !title && !card.hasAttribute(SCORED_ATTR)) continue;
+      const key = JSON.stringify([cardKey(card, company), company, title]);
+      const previousTitleBadge = titleBadges.get(card);
+      if (card.getAttribute(SCORED_ATTR) === key && (!previousTitleBadge || previousTitleBadge.previousElementSibling === titleElement)) continue;
+      card.querySelectorAll(`.jtCardBadge, ${RULE_BADGES}`).forEach((badge) => badge.remove());
+      titleBadges.delete(card);
+      card.removeAttribute(FLAGGED_ATTR);
 
-      if (ignoredCompanies.some((ignoredCompany) => companyNameMatches(ignoredCompany, company))) {
+      const text = profile && company ? card.innerText.slice(0, 1000) : "";
+      const ignoredTitle = matchingTitleRule(title, ignoredTitles);
+      if (titleElement && ignoredTitle) {
+        const badge = document.createElement("span");
+        badge.className = "jtIgnoredTitleBadge";
+        badge.textContent = "Ignored title";
+        badge.title = `Job title matches “${ignoredTitle.keyword}”`;
+        titleElement.insertAdjacentElement("afterend", badge);
+        titleBadges.set(card, badge);
+      }
+      const { ignored, priorApplications } = classifyCompany(company, applications, ignoredCompanies);
+      if (companyElement && ignored) {
         const ignoredBadge = document.createElement("span");
         ignoredBadge.className = "jtIgnoredCompanyBadge";
         ignoredBadge.textContent = "Ignored company";
@@ -147,8 +163,7 @@ export function initCardBadges(profile: Profile | undefined, initialApplications
         companyElement.appendChild(ignoredBadge);
       }
 
-      const priorApplications = applicationsAtCompany(applications, company);
-      if (priorApplications.length > 0) {
+      if (companyElement && priorApplications.length > 0) {
         const historyBadge = document.createElement("span");
         historyBadge.className = "jtCompanyHistoryBadge";
         historyBadge.textContent = priorApplications.length === 1 ? "Applied before" : `Applied before · ${priorApplications.length}`;
@@ -156,7 +171,7 @@ export function initCardBadges(profile: Profile | undefined, initialApplications
         companyElement.appendChild(historyBadge);
       }
 
-      if (profile) {
+      if (profile && text.trim()) {
         const { score, jobTermCount } = scoreAffinity(profile, text);
         // Cards without recognizable skill terms are common (title + company +
         // location only) — no badge is the honest signal there.
@@ -169,6 +184,7 @@ export function initCardBadges(profile: Profile | undefined, initialApplications
           card.appendChild(badge);
         }
       }
+      card.toggleAttribute(FLAGGED_ATTR, !!ignoredTitle || ignored || priorApplications.length > 0);
       card.setAttribute(SCORED_ATTR, key);
     }
   };
@@ -181,21 +197,38 @@ export function initCardBadges(profile: Profile | undefined, initialApplications
       scanCards();
     }, 150);
   });
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  observer.observe(document.body, {
+    childList: true, subtree: true, characterData: true,
+    attributeFilter: ["data-job-id", "data-occludable-job-id", "data-jk", "componentkey", "data-testid", "href"]
+  });
   scanCards();
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || (!changes.applicationsRev && !changes.settings)) return;
+    if (area !== "local") return;
+    if (changes[HIDE_FLAGGED_KEY]) applyHideFlaggedJobs(changes[HIDE_FLAGGED_KEY].newValue === true);
+    if (!changes.applicationsRev && !changes.settings) return;
+    const revision = ++refreshRevision;
     void Promise.all([
       chrome.runtime.sendMessage({ kind: "LIST_APPLICATIONS" } satisfies ExtensionMessage),
       getSettings()
     ]).then(([response, settings]) => {
+      if (revision !== refreshRevision) return;
       if (!response?.ok) throw new Error(response?.error ?? "Refreshing tracked companies failed.");
       applications = response.applications as Application[];
       ignoredCompanies = settings.ignoredCompanies;
-      document.querySelectorAll(`.jtCompanyHistoryBadge, .jtIgnoredCompanyBadge`).forEach((badge) => badge.remove());
+      ignoredTitles = titleRules(settings.ignoredTitleKeywords);
+      document.querySelectorAll(RULE_BADGES).forEach((badge) => badge.remove());
       document.querySelectorAll(`[${SCORED_ATTR}]`).forEach((card) => card.removeAttribute(SCORED_ATTR));
       scanCards();
+    }).catch(() => {
+      // Extension reloads invalidate the old content script; keep existing badges until page reload.
     });
+  });
+
+  // A change received during startup takes precedence over the initial read.
+  void chrome.storage.local.get(HIDE_FLAGGED_KEY).then((result) => {
+    if (hideFlaggedJobs === undefined) applyHideFlaggedJobs(result[HIDE_FLAGGED_KEY] === true);
+  }).catch(() => {
+    if (hideFlaggedJobs === undefined) applyHideFlaggedJobs(false);
   });
 }

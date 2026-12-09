@@ -331,6 +331,26 @@
   opacity: 0.45;
 }
 
+.jtTitleIgnoreRules .jtIgnoreCompanyForm input {
+  flex: 1;
+  width: auto;
+}
+
+.jtIgnoredTitleKeywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jtIgnoredTitleKeywords li {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .jtIconButton {
   border: 1px solid var(--jt-border);
   border-radius: 7px;
@@ -875,3 +895,31 @@
   color: var(--jt-text);
   cursor: pointer;
 }
+.jtDismiss {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--jt-border, #cbd5d1);
+  flex-shrink: 0;
+}
+.jtDismissHeading, .jtDismissActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.jtDismissHeading span, .jtDismissActions small {
+  font-size: 11px;
+  opacity: .75;
+}
+.jtResultVisibility {
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 10px;
+  margin-top: 9px;
+}
+.jtDismiss p {
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 7px 0;
+}
+.jtDismiss p:empty { display: none; }
+.jtDismissActions { flex-wrap: wrap; }

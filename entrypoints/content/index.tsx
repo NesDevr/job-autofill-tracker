@@ -26,6 +26,13 @@ export default defineContentScript({
 
     chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
       if (message.kind === "AUTOFILL_CURRENT_FORM") {
+        if (message.expectedUrl) {
+          if (window.self !== window.top) return false;
+          if (location.href !== message.expectedUrl || isTopPageWithEmbeddedJobForm()) {
+            sendResponse({ ok: false, error: "The application URL changed or the form is embedded. Inspect the page and use its Autofill control." });
+            return false;
+          }
+        }
         // Some ATSs render their application form after document_idle. Check
         // again at the user action instead of relying on the page-load state.
         const canAutofillNow = isAllowedJobPage() && !isTopPageWithEmbeddedJobForm();
@@ -89,7 +96,7 @@ export default defineContentScript({
       const settings = await getSettings();
       const response = await chrome.runtime.sendMessage({ kind: "LIST_APPLICATIONS" } satisfies ExtensionMessage);
       if (!response?.ok) throw new Error(response?.error ?? "Loading tracked companies failed.");
-      initCardBadges(settings.matchScoring ? await getProfile() : undefined, response.applications, settings.ignoredCompanies);
+      initCardBadges(settings.matchScoring ? await getProfile() : undefined, response.applications, settings.ignoredCompanies, settings.ignoredTitleKeywords);
     }
   }
 });

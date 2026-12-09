@@ -484,30 +484,29 @@ function mergeFills(primary: FieldFill[], secondary: FieldFill[]): FieldFill[] {
   return Array.from(fills.values());
 }
 
-async function attachStoredResume(profile: Profile): Promise<{ opened: boolean; review?: AutofillReviewItem }> {
+export async function attachStoredResume(profile: Profile): Promise<{ opened: boolean; review?: AutofillReviewItem }> {
   const trigger = findResumeAttachmentTrigger();
   if (!trigger) return { opened: false };
 
   if (!profile.resumeFile) {
-    trigger.click();
     return {
-      opened: true,
+      opened: false,
       review: {
         id: "resume",
         question: "Resume",
         status: "confirmation",
-        detail: "Choose a resume file, or import one into the master profile for automatic attachment."
+        detail: "Click the resume upload control on the page to choose a file, or import one into the master profile for automatic attachment."
       }
     };
   }
 
   const input = trigger instanceof HTMLInputElement && trigger.type === "file"
     ? trigger
-    : await openUploadAndFindInput(trigger, isResumeElement);
+    : findAttachmentInput(trigger, isResumeElement);
   if (!input) {
     return {
-      opened: true,
-      review: { id: "resume", question: "Resume", status: "unsupported", detail: "The resume upload dialog did not expose a file input." }
+      opened: false,
+      review: { id: "resume", question: "Resume", status: "confirmation", detail: "Click the resume upload control on the page, then run autofill again once its file input is available." }
     };
   }
 
@@ -519,7 +518,7 @@ async function attachStoredResume(profile: Profile): Promise<{ opened: boolean; 
   input.dispatchEvent(new Event("change", { bubbles: true }));
   const attached = input.files?.[0]?.name === profile.resumeFile.name;
   return {
-    opened: trigger !== input,
+    opened: false,
     review: {
       id: "resume",
       question: "Resume",
@@ -529,9 +528,10 @@ async function attachStoredResume(profile: Profile): Promise<{ opened: boolean; 
   };
 }
 
-async function attachStoredCoverLetter(profile: Profile): Promise<{ opened: boolean; review?: AutofillReviewItem }> {
+export async function attachStoredCoverLetter(profile: Profile): Promise<{ opened: boolean; review?: AutofillReviewItem }> {
   if (!profile.coverLetterFile) return { opened: false };
-  const trigger = Array.from(document.querySelectorAll<HTMLElement>("button,a,label,[role=button],input[type=file]")).find((element) =>
+  const trigger = Array.from(document.querySelectorAll<HTMLInputElement>("input[type=file]")).find(isCoverLetterElement)
+    ?? Array.from(document.querySelectorAll<HTMLElement>("button,a,label,[role=button]")).find((element) =>
     isVisible(element) && isCoverLetterElement(element)
   );
   if (!trigger) {
@@ -542,11 +542,11 @@ async function attachStoredCoverLetter(profile: Profile): Promise<{ opened: bool
   }
   const input = trigger instanceof HTMLInputElement && trigger.type === "file"
     ? trigger
-    : await openUploadAndFindInput(trigger, isCoverLetterElement);
+    : findAttachmentInput(trigger, isCoverLetterElement);
   if (!input) {
     return {
-      opened: true,
-      review: { id: "cover-letter", question: "Cover letter", status: "unsupported", detail: "The cover letter dialog did not expose a file input." }
+      opened: false,
+      review: { id: "cover-letter", question: "Cover letter", status: "confirmation", detail: "Click the cover letter upload control on the page, then run autofill again once its file input is available." }
     };
   }
   const file = dataUrlToFile(profile.coverLetterFile.dataUrl, profile.coverLetterFile.name, profile.coverLetterFile.type);
@@ -557,7 +557,7 @@ async function attachStoredCoverLetter(profile: Profile): Promise<{ opened: bool
   input.dispatchEvent(new Event("change", { bubbles: true }));
   const attached = input.files?.[0]?.name === profile.coverLetterFile.name;
   return {
-    opened: trigger !== input,
+    opened: false,
     review: {
       id: "cover-letter",
       question: "Cover letter",
@@ -567,15 +567,14 @@ async function attachStoredCoverLetter(profile: Profile): Promise<{ opened: bool
   };
 }
 
-async function openUploadAndFindInput(trigger: HTMLElement, matchesAttachment: (element: HTMLElement) => boolean): Promise<HTMLInputElement | undefined> {
-  trigger.click();
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>("input[type=file]"));
-    const input = inputs.find(matchesAttachment) ?? inputs.find(isVisible) ?? (inputs.length === 1 ? inputs[0] : undefined);
-    if (input) return input;
-    await wait(50);
+function findAttachmentInput(trigger: HTMLElement, matchesAttachment: (element: HTMLElement) => boolean): HTMLInputElement | undefined {
+  // Do not click upload triggers after async autofill: Chrome requires a fresh user activation.
+  // Existing inputs can receive a stored file even when the site's custom control hides them.
+  if (trigger instanceof HTMLLabelElement && trigger.htmlFor) {
+    const associated = document.getElementById(trigger.htmlFor);
+    if (associated instanceof HTMLInputElement && associated.type === "file") return associated;
   }
-  return undefined;
+  return Array.from(document.querySelectorAll<HTMLInputElement>("input[type=file]")).find(matchesAttachment);
 }
 
 function dataUrlToFile(dataUrl: string, name: string, type: string): File {
@@ -589,12 +588,7 @@ function findResumeAttachmentTrigger(): HTMLElement | undefined {
   const fileInput = Array.from(document.querySelectorAll<HTMLInputElement>("input[type=file]")).find((input) =>
     isResumeElement(input)
   );
-  if (fileInput && isVisible(fileInput)) return fileInput;
-
-  const label = fileInput?.id
-    ? document.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(fileInput.id)}"]`)
-    : undefined;
-  if (label && isVisible(label)) return label;
+  if (fileInput) return fileInput;
 
   return Array.from(document.querySelectorAll<HTMLElement>("button,a,label,[role=button]")).find((el) => {
     if (el.id === "job-autofill-button" || el.id === "job-autofill-resume-button") return false;
@@ -717,6 +711,22 @@ export function getPageContext(): PageContext {
     company: guessCompany(title, headings),
     role: guessRole(title, headings)
   };
+}
+
+export function watchPageContext(onChange: (page: PageContext) => void): () => void {
+  let previous: PageContext | undefined;
+  const refresh = () => {
+    const page = getPageContext();
+    if (previous && page.url === previous.url && page.title === previous.title &&
+      page.source === previous.source && page.company === previous.company && page.role === previous.role) return;
+    previous = page;
+    onChange(page);
+  };
+  // SPA URLs and detail panes update independently. Keep reading after navigation,
+  // including when scoring is disabled or no profile has loaded.
+  refresh();
+  const timer = window.setInterval(refresh, 500);
+  return () => window.clearInterval(timer);
 }
 
 function getVendorPageContext(): PageContext | undefined {
@@ -907,6 +917,7 @@ export function buildCurrentApplication(status: Application["status"]): Applicat
     location: extractJobLocation(),
     workMode: detectWorkMode(),
     jobDescription: extractJobDescription().slice(0, 5000),
+    interviewRound: 0,
     answersUsed: extractFields()
       .filter((field) => field.value)
       .map((field) => ({ question: field.question, answer: String(field.value ?? "") })),

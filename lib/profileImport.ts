@@ -31,7 +31,7 @@ export function parseProfileJson(text: string, currentProfile: Profile): Profile
   }
 
   rejectForbiddenKeys(parsed, "$", new Set());
-  const root = objectAt(parsed, "$", profileKeys);
+  const root = objectAt(parsed, "$", [...profileKeys, "summary", "careerNotes"], profileKeys);
 
   const identity = objectAt(root.identity, "identity", identityKeys);
   const address = objectAt(identity.address, "identity.address", addressKeys);
@@ -79,6 +79,8 @@ export function parseProfileJson(text: string, currentProfile: Profile): Profile
     experience: arrayAt(root.experience, "experience", 100).map((value, index) => experienceAt(value, `experience[${index}]`)),
     personalProjects: arrayAt(root.personalProjects, "personalProjects", 200).map((value, index) => projectAt(value, `personalProjects[${index}]`)),
     additionalKnowledge: stringAt(root.additionalKnowledge, "additionalKnowledge", 100_000),
+    summary: root.summary === undefined ? currentProfile.summary : stringAt(root.summary, "summary", 100_000),
+    careerNotes: root.careerNotes === undefined ? currentProfile.careerNotes : stringAt(root.careerNotes, "careerNotes", 100_000),
     skills: skillsAt(root.skills, "skills"),
     education: arrayAt(root.education, "education", 50).map((value, index) => {
       const path = `education[${index}]`;

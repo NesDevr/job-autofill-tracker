@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { CvVersionSelect } from "../../components/CvVersionSelect";
 import type { JobPostingDraft } from "../../lib/ai";
 import { normalizeCompensationCurrency } from "../../lib/compensation";
 import { applicationToClipboardText, isFollowUpDue, localDateISO, localTodayISO } from "../../lib/jobs";
@@ -24,6 +25,7 @@ const emptyManualDraft = {
   jobUrl: "",
   source: "Manual",
   status: "Applied" as ApplicationStatus,
+  resumeVersion: "",
   compensationText: "",
   compensationCurrency: "" as CompensationCurrency,
   compensationMin: "",
@@ -35,11 +37,15 @@ export default function TrackerTab({
   demoMode,
   freelanceOptions,
   onAddIgnoredCompany,
+  ignoredTitleKeywords,
+  onUpdateIgnoredTitleKeyword,
   onOpenDashboard
 }: {
   demoMode: boolean;
   freelanceOptions: boolean;
   onAddIgnoredCompany: (company: string) => Promise<boolean>;
+  ignoredTitleKeywords: string[];
+  onUpdateIgnoredTitleKeyword: (value: string, remove?: boolean) => Promise<boolean>;
   onOpenDashboard: (applicationId?: number) => void;
 }) {
   const [applications, setApplications] = useState<Application[]>([]);
@@ -53,6 +59,8 @@ export default function TrackerTab({
   const [dueOnly, setDueOnly] = useState(false);
   const [notice, setNotice] = useState("");
   const [ignoreDraft, setIgnoreDraft] = useState("");
+  const [titleKeywordDraft, setTitleKeywordDraft] = useState("");
+  const [savingIgnoreRule, setSavingIgnoreRule] = useState(false);
 
   const load = useCallback(async () => {
     const response = await chrome.runtime.sendMessage({ kind: "LIST_APPLICATIONS" } satisfies ExtensionMessage);
@@ -88,12 +96,14 @@ export default function TrackerTab({
         role: manualDraft.role.trim(),
         jobUrl: manualDraft.jobUrl.trim(),
         source: manualDraft.source.trim(),
+        ...(manualDraft.resumeVersion ? { resumeVersion: manualDraft.resumeVersion } : {}),
         dateApplied: new Date().toISOString(),
         status: manualDraft.status,
         location: "",
         workMode: "",
         compensation: compensationFromDraft(manualDraft),
         jobDescription: "",
+        interviewRound: 0,
         answersUsed: [],
         notes: "",
         upwork: manualDraft.source.trim().toLowerCase() === "upwork" ? {
@@ -140,6 +150,7 @@ export default function TrackerTab({
         compensation: draft.compensation,
         jobDescription: draft.jobDescription,
         upwork: draft.upwork,
+        interviewRound: 0,
         answersUsed: [],
         notes: ""
       };
@@ -199,9 +210,14 @@ export default function TrackerTab({
     return matchesQuery && matchesStatus && matchesDue;
   });
 
-  async function addIgnoredCompany() {
-    if (!ignoreDraft.trim()) return;
-    if (await onAddIgnoredCompany(ignoreDraft)) setIgnoreDraft("");
+  async function saveIgnoreRule(save: () => Promise<boolean>) {
+    if (savingIgnoreRule) return false;
+    setSavingIgnoreRule(true);
+    try {
+      return await save();
+    } finally {
+      setSavingIgnoreRule(false);
+    }
   }
 
   return (
@@ -259,6 +275,10 @@ export default function TrackerTab({
             <label className="jtField">
               <span>Source</span>
               <input value={manualDraft.source} onChange={(event) => setManualDraft({ ...manualDraft, source: event.target.value })} />
+            </label>
+            <label className="jtField">
+              <span>CV version</span>
+              <CvVersionSelect defaultLatest value={manualDraft.resumeVersion} onChange={(resumeVersion) => setManualDraft({ ...manualDraft, resumeVersion })} />
             </label>
             <label className="jtField">
               <span>Status</span>
@@ -360,23 +380,67 @@ export default function TrackerTab({
           className="jtIgnoreCompanyForm"
           onSubmit={(event) => {
             event.preventDefault();
-            void addIgnoredCompany();
+            if (ignoreDraft.trim()) {
+              void saveIgnoreRule(() => onAddIgnoredCompany(ignoreDraft)).then((saved) => {
+                if (saved) setIgnoreDraft("");
+              });
+            }
           }}
         >
           <input
             aria-label="Company to ignore"
             placeholder="Company to ignore"
             value={ignoreDraft}
+            disabled={savingIgnoreRule}
             onChange={(event) => setIgnoreDraft(event.target.value)}
           />
           <button
             className="jtIgnoreCompany"
             type="submit"
-            disabled={!ignoreDraft.trim()}
+            disabled={savingIgnoreRule || !ignoreDraft.trim()}
           >
             Add
           </button>
         </form>
+      </div>
+      <div className="jtTitleIgnoreRules">
+        <form
+          className="jtIgnoreCompanyForm"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (titleKeywordDraft.trim()) {
+              void saveIgnoreRule(() => onUpdateIgnoredTitleKeyword(titleKeywordDraft)).then((saved) => {
+                if (saved) setTitleKeywordDraft("");
+              });
+            }
+          }}
+        >
+          <input
+            aria-label="Job title word or phrase to ignore"
+            placeholder="Title word or phrase to ignore"
+            value={titleKeywordDraft}
+            disabled={savingIgnoreRule}
+            onChange={(event) => setTitleKeywordDraft(event.target.value)}
+          />
+          <button className="jtIgnoreCompany" type="submit" disabled={savingIgnoreRule || !titleKeywordDraft.trim()}>Add</button>
+        </form>
+        {ignoredTitleKeywords.length > 0 && (
+          <ul className="jtIgnoredTitleKeywords" aria-label="Ignored title keywords">
+            {ignoredTitleKeywords.map((keyword, index) => (
+              <li key={`${index}:${keyword}`}>
+                <button
+                  className="jtIgnoreCompany"
+                  type="button"
+                  aria-label={`Remove ignored title keyword ${keyword}`}
+                  disabled={savingIgnoreRule}
+                  onClick={() => void saveIgnoreRule(() => onUpdateIgnoredTitleKeyword(keyword, true))}
+                >
+                  {keyword} <span aria-hidden="true">×</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       {shownApplications.length === 0 && <p className="jtMuted">New and tracked jobs will show here.</p>}
       {shownApplications.length > 0 && visibleApplications.length === 0 && <p className="jtMuted">No tracked jobs match this view.</p>}
@@ -463,6 +527,7 @@ function TrackedJob({
             )}
           </div>
           <p className="jtJobRowCompany">{app.company || (app.outreach ? "Business" : "Company")}</p>
+          {!app.outreach && <p className="jtJobRowCompany">Interview round: {app.interviewRound ?? 0}</p>}
           {app.upwork && <span className="jtUpworkBadge">Upwork · {app.upwork.status}</span>}
           {app.outreach && <span className="jtOutreachBadge">Local outreach · {app.outreach.status}</span>}
           {app.nextActionDate && <p className="jtJobRowCompany">Due {app.nextActionDate.slice(0, 10)}</p>}
@@ -502,8 +567,8 @@ function TrackedJob({
               <dd>{formatCompensation(app.compensation)}</dd>
             </div>
             <div>
-              <dt>Resume</dt>
-              <dd>{app.resumeVersion || "Not set"}</dd>
+              <dt>CV version</dt>
+              <dd><CvVersionSelect value={app.resumeVersion} onChange={(resumeVersion) => onUpdate({ resumeVersion })} /></dd>
             </div>
             <div className="jtJobDetailWide">
               <dt>Job URL</dt>
@@ -537,6 +602,13 @@ function TrackedJob({
               ))}
             </section>
           )}
+          {!app.outreach && <label className="jtField">
+            <span>Interview round</span>
+            <input type="number" min="0" step="1" value={app.interviewRound ?? 0} onChange={(event) => {
+              const value = event.target.valueAsNumber;
+              if (Number.isSafeInteger(value) && value >= 0) onUpdate({ interviewRound: value });
+            }} />
+          </label>}
           <label className="jtField">
             <span>Follow-up date</span>
             <input

@@ -11,9 +11,10 @@ export default function ProfileTab({ demoMode, onOpenDashboard }: { demoMode: bo
   const [smartAddStatus, setSmartAddStatus] = useState("");
   const [smartAdding, setSmartAdding] = useState(false);
   const profileSaveReady = useRef(false);
+  const savedProfile = useRef<Profile | undefined>(undefined);
 
   useEffect(() => {
-    void getProfile().then(setProfile);
+    void getProfile().then((next) => { savedProfile.current = structuredClone(next); setProfile(next); });
   }, []);
 
   useEffect(() => {
@@ -28,8 +29,8 @@ export default function ProfileTab({ demoMode, onOpenDashboard }: { demoMode: bo
     }
     setSaveStatus("Saving...");
     const timer = window.setTimeout(() => {
-      void saveProfile(profile)
-        .then(() => setSaveStatus(`Saved ${new Date().toLocaleTimeString()}`))
+      void saveProfile(profile, savedProfile.current!)
+        .then(() => { savedProfile.current = structuredClone(profile); setSaveStatus(`Saved ${new Date().toLocaleTimeString()}`); })
         .catch((error: unknown) => setSaveStatus(error instanceof Error ? error.message : String(error)));
     }, 550);
     return () => window.clearTimeout(timer);

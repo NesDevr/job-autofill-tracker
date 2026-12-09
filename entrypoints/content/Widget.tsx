@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { scoreAffinity, type AffinityResult } from "../../lib/affinity";
 import type { JobFitAnalysis, JobPostingDraft } from "../../lib/ai";
-import { canonicalCompanyName, isJobDetailUrl } from "../../lib/jobs";
+import { canonicalCompanyName, isConfidentialCompanyName, isJobDetailUrl, normalizeTitleKeyword } from "../../lib/jobs";
 import { getDueCount, getProfile, getSettings, saveProfile, saveSettings } from "../../lib/storage";
 import { changeUpworkStatus, UPWORK_PROPOSAL_STATUSES } from "../../lib/upwork";
 import {
@@ -14,9 +14,11 @@ import {
   type UpworkProposalDetails,
   type UpworkProposalStatus
 } from "../../lib/schema";
-import { buildCurrentApplication, extractJobDescription, extractUpworkProposalDetails, getPageContext, hasJobDescriptionSurface } from "./engine";
+import { buildCurrentApplication, extractJobDescription, extractUpworkProposalDetails, getPageContext, hasJobDescriptionSurface, watchPageContext } from "./engine";
 import ProfileTab from "./ProfileTab";
 import TrackerTab from "./TrackerTab";
+import DismissJobs from "./DismissJobs";
+import { searchContextKey } from "./jobCards";
 
 type JobState =
   | { phase: "idle" }
@@ -83,10 +85,10 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
       if (changes.dueCount) setDueCount((changes.dueCount.newValue as number | undefined) ?? 0);
     };
     chrome.storage.onChanged.addListener(onStorage);
-    // SPA navigation (LinkedIn/Indeed/Upwork) never reloads the page, so poll the URL.
-    const urlWatcher = window.setInterval(() => {
-      setUrl((current) => (current === location.href ? current : location.href));
-    }, 1000);
+    const stopWatchingPage = watchPageContext((context) => {
+      setUrl(context.url);
+      setPage(context);
+    });
     const onMessage = (message: ExtensionMessage, _sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => {
       if (message.kind === "SHOW_TRACK_CONFIRM") {
         setShowDetect(true);
@@ -103,7 +105,7 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
     return () => {
       chrome.storage.onChanged.removeListener(onStorage);
       chrome.runtime.onMessage.removeListener(onMessage);
-      window.clearInterval(urlWatcher);
+      stopWatchingPage();
     };
   }, []);
 
@@ -113,7 +115,6 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
     setActiveTab(matchEnabled ? "match" : "tracker");
     if (!profile) return;
     if (!matchEnabled) {
-      setPage(getPageContext());
       setJob({ phase: "idle" });
       return;
     }
@@ -131,7 +132,6 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
         descriptionFound = true;
         if (description === lastDescription) return;
         lastDescription = description;
-        setPage(getPageContext());
         setJob({ phase: "scored", affinity: scoreAffinity(profile, description) });
       }
     };
@@ -142,7 +142,6 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
         return;
       }
       if (Date.now() - startedAt >= JOB_DESCRIPTION_TIMEOUT_MS) {
-        setPage(getPageContext());
         setJob({ phase: "error", message: "Couldn't read the job description on this page." });
         return;
       }
@@ -233,6 +232,7 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
         workMode: draft.workMode,
         compensation: draft.compensation,
         jobDescription: draft.jobDescription,
+        interviewRound: 0,
         answersUsed: [],
         notes: "",
         upwork: draft.upwork
@@ -282,9 +282,13 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
   const addIgnoredCompany = useCallback(async (value: string): Promise<boolean> => {
     if (!settings) return false;
     const company = value.trim();
+    if (isConfidentialCompanyName(company)) {
+      setTrackNotice(`“${company}” can represent multiple employers and cannot be ignored as a company.`);
+      return false;
+    }
     const canonical = canonicalCompanyName(company);
     if (!canonical) return false;
-    if (settings.ignoredCompanies.some((item) => canonicalCompanyName(item) === canonical)) {
+    if (settings.ignoredCompanies.some((item) => !isConfidentialCompanyName(item) && canonicalCompanyName(item) === canonical)) {
       setTrackNotice(`${company} is already ignored.`);
       return true;
     }
@@ -303,11 +307,34 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
     }
   }, [settings]);
 
+  const updateIgnoredTitleKeyword = useCallback(async (value: string, remove = false): Promise<boolean> => {
+    const keyword = value.trim().replace(/\s+/g, " ");
+    const normalized = normalizeTitleKeyword(keyword);
+    if (!normalized) return false;
+    try {
+      const current = await getSettings();
+      const otherKeywords = current.ignoredTitleKeywords.filter((item) => normalizeTitleKeyword(item) !== normalized);
+      const alreadyIgnored = otherKeywords.length !== current.ignoredTitleKeywords.length;
+      if (alreadyIgnored !== remove) {
+        setTrackNotice(remove ? "That title keyword was already removed." : `“${keyword}” is already ignored.`);
+        return true;
+      }
+      const next = { ...current, ignoredTitleKeywords: remove ? otherKeywords : [...otherKeywords, keyword] };
+      await saveSettings(next);
+      setSettings(next);
+      setTrackNotice(remove ? `“${keyword}” removed from title keywords.` : `“${keyword}” added to ignored title keywords.`);
+      return true;
+    } catch (error) {
+      setTrackNotice(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }, []);
+
   const addSkill = useCallback(
     async (term: string) => {
       if (!profile) return;
       try {
-        await saveProfile({ ...profile, skills: { ...profile.skills, [term]: { years: 0, note: "" } } });
+        await saveProfile({ ...profile, skills: { ...profile.skills, [term]: { years: 0, note: "" } } }, profile);
         setTrackNotice(`Added "${term}" to your profile skills.`);
       } catch (error) {
         setTrackNotice(error instanceof Error ? error.message : String(error));
@@ -349,6 +376,7 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
             </button>
           </header>
           {settings?.demoMode && <p className="jtDemoBadge">Demo mode</p>}
+          <DismissJobs key={searchContextKey(url)} />
           {showDetect ? (
             <div className="jtDrawerBody">
               <TrackConfirm
@@ -399,6 +427,8 @@ export default function Widget({ showFab = true }: { showFab?: boolean } = {}) {
                     demoMode={settings?.demoMode ?? false}
                     freelanceOptions={settings?.freelanceOptions ?? false}
                     onAddIgnoredCompany={addIgnoredCompany}
+                    ignoredTitleKeywords={settings?.ignoredTitleKeywords ?? []}
+                    onUpdateIgnoredTitleKeyword={updateIgnoredTitleKeyword}
                     onOpenDashboard={openDashboard}
                   />
                 )}
@@ -615,6 +645,7 @@ function emptyTrackingApplication(): Application {
     location: "",
     workMode: "",
     jobDescription: "",
+    interviewRound: 0,
     answersUsed: [],
     notes: ""
   };
@@ -950,6 +981,7 @@ function TrackConfirm({
         workMode: result.workMode,
         compensation: result.compensation,
         jobDescription: result.jobDescription,
+        interviewRound: 0,
         answersUsed: [],
         notes: "",
         upwork: result.upwork

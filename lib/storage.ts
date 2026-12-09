@@ -1,5 +1,6 @@
-import { DEFAULT_SETTINGS, EMPTY_PROFILE, type DashboardLaunch, type Profile, type Settings } from "./schema";
+import { normalizeBoardStatuses, DEFAULT_SETTINGS, EMPTY_PROFILE, type DashboardLaunch, type Profile, type Settings } from "./schema";
 import { DEMO_PROFILE } from "./demo";
+import { requireVersion, versionOf, withProfileLock } from "./profileVersion";
 
 const PROFILE_KEY = "profile";
 const SETTINGS_KEY = "settings";
@@ -55,10 +56,21 @@ function hydrateProfile(stored: Partial<Profile> | undefined): Profile {
   };
 }
 
-export async function saveProfile(profile: Profile): Promise<void> {
-  const settings = await getSettings();
-  if (settings.demoMode) throw new Error("Profile changes cannot be saved while demo mode is active.");
-  await chrome.storage.local.set({ [PROFILE_KEY]: profile });
+export async function saveProfile(profile: Profile, expectedProfile: Profile): Promise<void> {
+  const response = await chrome.runtime.sendMessage({ kind: "SAVE_PROFILE", profile, expectedVersion: await versionOf(expectedProfile) });
+  if (!response?.ok) throw new Error(response?.error ?? "Profile save failed.");
+}
+
+export async function mutateStoredProfile(expectedVersion: unknown, update: (current: Profile) => Profile): Promise<Profile> {
+  requireVersion(expectedVersion);
+  return withProfileLock(async () => {
+    if ((await getSettings()).demoMode) throw new Error("Profile changes cannot be saved while demo mode is active.");
+    const current = await getStoredProfile();
+    if (await versionOf(current) !== expectedVersion) throw new Error("Profile conflict: reload the profile before saving again.");
+    const next = update(current);
+    await chrome.storage.local.set({ [PROFILE_KEY]: next });
+    return next;
+  });
 }
 
 export async function getSettings(): Promise<Settings> {
@@ -67,6 +79,8 @@ export async function getSettings(): Promise<Settings> {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    visibleBoardStatuses: normalizeBoardStatuses(stored?.visibleBoardStatuses ?? DEFAULT_SETTINGS.visibleBoardStatuses),
+    resumeVersions: stored?.resumeVersions?.length ? stored.resumeVersions : DEFAULT_SETTINGS.resumeVersions,
     enabledSites: {
       ...DEFAULT_SETTINGS.enabledSites,
       ...stored?.enabledSites
