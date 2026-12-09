@@ -1,16 +1,20 @@
-# Job Autofill + Tracker
+# job-autofill-tracker
 
 Local-first Chrome extension for filling job applications, drafting free-text screening answers from your profile, and tracking applications.
 
 ## Screenshots
 
-### Autofill a live application from the side panel
+## Dashboard
 
-![Job application autofilled with the Job Autofill side panel](screenshots/03-Autofill-sidebar.png)
+![JobTracker application dashboard](screenshots/Dashboard.webp)
 
-### Track applications and follow-up details
+## Sidebar
 
-![Application tracker with an expanded job record](screenshots/01-application-details.png)
+![JobTracker sidebar on a job page](screenshots/sidebar.webp)
+
+## Popup
+
+![JobTracker Chrome extension popup](screenshots/popup.webp)
 
 ## Features
 
@@ -60,26 +64,21 @@ It also requests broad `http://*/*` and `https://*/*` host permissions plus the 
 
 It requests access to `https://api.openai.com/*` for optional AI features.
 
-## Commands
+## Install in Chrome
 
-```powershell
-npm ci
-npm run compile
-npm run test:backup
-node scripts/test-linkedin-probes.mjs
-npm run dev
-npm run build
-npm run zip
-```
+### Install from a release
 
-Load the generated development extension from `.output/chrome-mv3` in Chrome.
+1. Open [GitHub Releases](https://github.com/NesDevr/job-autofill-tracker/releases). Under **Assets**, download `job-autofill-tracker-<version>-chrome.zip`. If a release ZIP is unavailable, follow the build instructions below.
+2. Extract the ZIP to a folder you plan to keep. Find the folder containing `manifest.json`.
+3. Open `chrome://extensions`, enable **Developer mode**, then click **Load unpacked** and select that folder.
 
-## Security Notes
+### Build from source
 
-Run `npm audit` and `npm audit --omit=dev` before publishing a release. Dependency overrides are used only for patched transitive development packages.
+1. From the project directory, run `npm ci` and then `npm run build`.
+2. In `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `.output/chrome-mv3`. If Chrome already uses that folder for JobTracker, click **Reload** on the existing card.
 
-Use npm 11.19.0 or newer. The project enforces a 72-hour minimum age for newly resolved package releases and keeps installation scripts enabled. See the [2026-10-28 security review](docs/security-review-2026-10-28.md) for the dependency fixes and the scoped `node-forge@1.4.1` security exception.
+## Optional Codex MCP setup
 
-## License
+If **Agent connection** already shows **Connected**, setup is complete. Otherwise, give your agent the extension ID from `chrome://extensions` and use this prompt:
 
-MIT
+> Set up JobTracker MCP for this Chrome profile and extension ID. Read `bridge/config.mjs`, create a private local launcher for `bridge/native-host.mjs`, and register `com.jobtracker.agent` for this extension only. On Linux, lock the configuration directory before clearing stale sockets. Configure Codex to run `bridge/mcp-server.mjs` with Node. Keep tokens out of the repository and logs, preserve existing pairings, and verify with a read-only request.
