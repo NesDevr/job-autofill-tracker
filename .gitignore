@@ -11,3 +11,9 @@ dist/
 /profiles/*.json
 # Temporary resume imports may contain personal data.
 /tmp/cv-profile-import/
+
+# Private agent preferences and temporary application attachments.
+/agent-private/
+
+# Portable backups can contain a profile, attachments, and an API key.
+job-tracker-backup-*.json
